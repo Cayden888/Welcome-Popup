@@ -20,9 +20,14 @@ SUPABASE TABLES
         (the old 'welcome_text' row still works as the English text)
       * Keep {name} where the member's name should appear.
       * *asterisks* make text bold.
-  - "buttons": one row per button (sort_order, label, url, lang)
+  - "buttons": one row per button (sort_order, label, url, lang, color)
       * lang = 'zh' or 'en'  -> shown only in that language
       * lang empty           -> shown in BOTH languages
+      * color = 'blue' / 'green' / 'red'  (or 蓝 / 绿 / 红,
+                or Telegram's own names primary / success / danger)
+      * color empty          -> Telegram's normal (default) button look
+        Needs python-telegram-bot >= 22.7 and a Telegram app from Feb 2026+;
+        older apps just show the button without color.
   - "members": everyone the bot has greeted (filled automatically).
 
 If Supabase is ever unreachable, the bot falls back to the DEFAULT_ text
@@ -175,7 +180,7 @@ def _fetch_welcome_config(lang: str):
         # An empty table means "no buttons, on purpose" - that's allowed.
         # Rows with no lang show in every language.
         buttons = [
-            (row["label"], row["url"])
+            (row["label"], row["url"], row.get("color"))
             for row in (res.data or [])
             if row.get("label")
             and row.get("url")
@@ -228,9 +233,41 @@ def _fix_url(url: str) -> str:
     return url
 
 
+# Friendly color words typed in the Table Editor -> Telegram's style names.
+# Telegram only offers these three colors.
+COLOR_STYLES = {
+    "blue": "primary", "primary": "primary", "蓝": "primary", "蓝色": "primary",
+    "green": "success", "success": "success", "绿": "success", "绿色": "success",
+    "red": "danger", "danger": "danger", "红": "danger", "红色": "danger",
+}
+
+
+def _style_for(color) -> str | None:
+    """Turn a color word into a Telegram button style (None = default look)."""
+    if not color:
+        return None
+    style = COLOR_STYLES.get(str(color).strip().lower())
+    if not style:
+        log.warning("Unknown button color %r - use blue, green or red", color)
+    return style
+
+
+def _make_button(label: str, url: str, color=None) -> InlineKeyboardButton:
+    style = _style_for(color)
+    if not style:
+        return InlineKeyboardButton(label, url=_fix_url(url))
+    try:
+        return InlineKeyboardButton(label, url=_fix_url(url), style=style)
+    except TypeError:
+        # Older python-telegram-bot without the `style` argument:
+        # pass it straight through to Telegram instead.
+        return InlineKeyboardButton(label, url=_fix_url(url), api_kwargs={"style": style})
+
+
 def build_keyboard(buttons) -> InlineKeyboardMarkup | None:
-    """Turn button rows into an inline keyboard (None = no buttons)."""
-    rows = [[InlineKeyboardButton(label, url=_fix_url(url))] for label, url in buttons]
+    """Turn button rows into an inline keyboard (None = no buttons).
+    Each row is (label, url) or (label, url, color)."""
+    rows = [[_make_button(*b)] for b in buttons]
     return InlineKeyboardMarkup(rows) if rows else None
 
 
